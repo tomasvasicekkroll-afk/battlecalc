@@ -45,7 +45,7 @@ import {
   Copy as LucideCopy,
 } from "lucide-react";
 import { storage } from "./lib/storage";
-import { metaLists, idealList, metaPeriod, META_SOURCES, META_RTT_AVAILABLE, META_RTT_CAPTURED, normMetaSource } from "./data/metaLogic";
+import { metaLists, idealList, metaPeriod, META_SOURCES, META_RTT_AVAILABLE, META_RTT_CAPTURED, normMetaSource, META_DAY_OPTIONS, META_MAX_DAYS, normMetaDays } from "./data/metaLogic";
 import TeamPlanner from "./TeamPlanner";
 import { supabase } from "./lib/supabaseClient";
 
@@ -8785,6 +8785,49 @@ function useMetaSource() {
   };
   return [src, set];
 }
+// Time window of the meta views (days), remembered like the source.
+const META_DAYS_KEY = "battlecalc:metaDays";
+function useMetaDays() {
+  const [days, setDays] = useState(() => {
+    try {
+      return normMetaDays(localStorage.getItem(META_DAYS_KEY));
+    } catch {
+      return normMetaDays();
+    }
+  });
+  const set = (v) => {
+    const n = normMetaDays(v);
+    setDays(n);
+    try {
+      localStorage.setItem(META_DAYS_KEY, String(n));
+    } catch {
+      /* private mode */
+    }
+  };
+  return [days, set];
+}
+const metaDaysLabel = (d) => (d === META_MAX_DAYS ? `Celé období (${d} dní)` : `${d} dní`);
+function MetaDaysPicker({ value, onChange, period }) {
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginBottom: 8 }}>
+      <span style={{ fontSize: 12, color: "var(--muted)" }}>Období:</span>
+      {META_DAY_OPTIONS.map((d) => {
+        const on = value === d;
+        return (
+          <button
+            key={d}
+            onClick={() => onChange(d)}
+            className="wh40k-btn"
+            style={{ padding: "5px 10px", borderRadius: 6, cursor: "pointer", fontSize: 12, fontWeight: 700, border: `1px solid ${on ? "var(--accent)" : "var(--field-border)"}`, background: on ? "var(--accent-dim)" : "var(--field-bg)", color: "var(--text)" }}
+          >
+            {metaDaysLabel(d)}
+          </button>
+        );
+      })}
+      {period && <span style={{ fontSize: 10.5, color: "var(--muted)" }}>{period.from} – {period.to}</span>}
+    </div>
+  );
+}
 const metaSourceText = (src) => (src === "rtt" ? "jen z RTT" : src === "all" ? "z velkých turnajů (16+) i RTT" : "z velkých turnajů (16+ hráčů)");
 function MetaSourcePicker({ value, onChange }) {
   return (
@@ -8893,8 +8936,8 @@ function MetaRefreshButton() {
     </div>
   );
 }
-function metaForFaction(faction, source = "gt") {
-  const META_LISTS = metaLists(source);
+function metaForFaction(faction, source = "gt", days) {
+  const META_LISTS = metaLists(source, days);
   const f0 = metaNorm(faction);
   if (!f0) return null;
   const f = metaNorm(META_FACTION_ALIASES[f0] || f0);
@@ -9032,8 +9075,15 @@ function MetaGroupSummary({ group }) {
 function MetaCompareCard({ army, units, onPickDetachments }) {
   const [pick, setPick] = useState("");
   const [metaSrc, setMetaSrc] = useMetaSource();
+  const [metaDays, setMetaDays] = useMetaDays();
   const faction = metaFactionOf(units);
-  const f = metaForFaction(faction, metaSrc);
+  const f = metaForFaction(faction, metaSrc, metaDays);
+  const pickers = (
+    <>
+      {META_RTT_AVAILABLE && <MetaSourcePicker value={metaSrc} onChange={(v) => { setMetaSrc(v); setPick(""); }} />}
+      <MetaDaysPicker value={metaDays} onChange={(v) => { setMetaDays(v); setPick(""); }} period={metaPeriod(metaSrc, metaDays)} />
+    </>
+  );
   const box = { background: "var(--panel)", border: "1px solid var(--field-border)", borderRadius: 10, padding: 10, marginBottom: 14 };
   const title = <div style={{ fontSize: 11, fontWeight: 700, color: "var(--label)", textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 8 }}>Porovnání s metou</div>;
   if (!f) {
@@ -9041,8 +9091,8 @@ function MetaCompareCard({ army, units, onPickDetachments }) {
       <>
         {title}
         <div style={box}>
-          {META_RTT_AVAILABLE && <MetaSourcePicker value={metaSrc} onChange={(v) => { setMetaSrc(v); setPick(""); }} />}
-          <div style={{ fontSize: 12, color: "var(--muted)" }}>Pro frakci „{faction || "?"}“ zatím nemám data z turnajů {metaSourceText(metaSrc)} (jsou jen: {Object.keys(metaLists(metaSrc)).join(", ")}).</div>
+          {pickers}
+          <div style={{ fontSize: 12, color: "var(--muted)" }}>Pro frakci „{faction || "?"}“ nemám za posledních {metaDays} dní data z turnajů {metaSourceText(metaSrc)} (jsou jen: {Object.keys(metaLists(metaSrc, metaDays)).join(", ")}).</div>
         </div>
       </>
     );
@@ -9055,7 +9105,7 @@ function MetaCompareCard({ army, units, onPickDetachments }) {
     <>
       {title}
       <div style={box}>
-        {META_RTT_AVAILABLE && <MetaSourcePicker value={metaSrc} onChange={(v) => { setMetaSrc(v); setPick(""); }} />}
+        {pickers}
         <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 6 }}>
           Detachment tvé armády:{" "}
           <b style={{ color: "var(--text)" }}>{army.detachments && army.detachments.length ? army.detachments.join(" + ") : "neznámý (nahraj list znovu, nebo vyber)"}</b>. Porovnává se jen s listy, které mají stejný detachment; jednotky z listů s jiným detachmentem se nepočítají.
@@ -9088,7 +9138,7 @@ function MetaCompareCard({ army, units, onPickDetachments }) {
               </div>
             )}
             <div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 8 }}>
-              Zdroj: listhammer.info ({metaSourceText(metaSrc)}), stav k {f.meta.capturedAt}, {f.meta.listsUsed} čitelných listů z posledních 30 dní{f.meta.listsRtt ? `, z toho ${f.meta.listsRtt} z RTT` : ""}. Jde o vítězné listy, ne o obecnou sílu jednotek.
+              Zdroj: listhammer.info ({metaSourceText(metaSrc)}), stav k {f.meta.capturedAt}, {f.meta.listsUsed} čitelných listů z posledních {f.meta.days} dní ({f.meta.period}){f.meta.listsRtt ? `, z toho ${f.meta.listsRtt} z RTT` : ""}. Jde o vítězné listy, ne o obecnou sílu jednotek.
             </div>
           </>
         )}
@@ -9100,10 +9150,11 @@ function MetaCompareCard({ army, units, onPickDetachments }) {
 // "Stavba armády": meta overview + a suggested list built from the user's own library.
 function BuilderView({ library, armies, onSaveArmy, onBack }) {
   const [metaSrc, setMetaSrc] = useMetaSource();
-  const META_LISTS = metaLists(metaSrc);
-  const META_PERIOD = metaPeriod(metaSrc);
+  const [metaDays, setMetaDays] = useMetaDays();
+  const META_LISTS = metaLists(metaSrc, metaDays);
+  const META_PERIOD = metaPeriod(metaSrc, metaDays);
   const factions = Object.keys(META_LISTS);
-  const ownFaction = metaForFaction(metaFactionOf(library), metaSrc);
+  const ownFaction = metaForFaction(metaFactionOf(library), metaSrc, metaDays);
   const [factionPick, setFactionKey] = useState(ownFaction ? ownFaction.key : factions[0]);
   // a faction may be missing in the other source (e.g. no RTT lists): fall back to the first one
   const factionKey = META_LISTS[factionPick] ? factionPick : (ownFaction && ownFaction.key) || factions[0];
@@ -9119,7 +9170,7 @@ function BuilderView({ library, armies, onSaveArmy, onBack }) {
   const [idealExact, setIdealExact] = useState(true);
   const [showRep, setShowRep] = useState(false);
   const [copied, setCopied] = useState("");
-  const ideal = useMemo(() => idealList(factionKey, idealDisp, idealDets, idealExact, Number(budget) || 2000, metaSrc), [factionKey, idealDisp, idealDets, idealExact, budget, metaSrc]);
+  const ideal = useMemo(() => idealList(factionKey, idealDisp, idealDets, idealExact, Number(budget) || 2000, metaSrc, metaDays), [factionKey, idealDisp, idealDets, idealExact, budget, metaSrc, metaDays]);
   const libHave = useMemo(() => {
     const m = new Map();
     library.forEach((u) => metaUnitNames(u).forEach((nm) => m.set(nm, (m.get(nm) || 0) + 1)));
@@ -9142,16 +9193,17 @@ function BuilderView({ library, armies, onSaveArmy, onBack }) {
       <div style={box}>
         <div style={h}>Frakce a data</div>
         <MetaSourcePicker value={metaSrc} onChange={(v) => { setMetaSrc(v); setIdealDets(null); setCopied(""); setSaved(""); }} />
+        <MetaDaysPicker value={metaDays} onChange={(v) => { setMetaDays(v); setIdealDets(null); setCopied(""); setSaved(""); }} period={META_PERIOD} />
         <select value={factionKey} onChange={(e) => { setFactionKey(e.target.value); setGroupKey(Object.keys(META_LISTS[e.target.value].groups)[0]); setIdealDets(null); setCopied(""); }} style={{ width: "100%", background: "var(--field-bg)", color: "var(--text)", border: "1px solid var(--field-border)", borderRadius: 6, padding: "6px 8px", fontSize: 12.5, marginBottom: 8 }}>
           {factions.map((k) => (
             <option key={k} value={k}>{k}</option>
           ))}
         </select>
         <div style={{ fontSize: 12, color: "var(--text)", lineHeight: 1.5 }}>
-          Win rate frakce {meta.siteStats.winRate} % ({meta.siteStats.games} her, {meta.siteStats.players} hráčů, {meta.siteStats.window}). Použito {meta.listsUsed} čitelných vítězných listů z posledních 30 dní {metaSourceText(metaSrc)}{metaSrc === "all" ? ` (z toho ${meta.listsRtt} z RTT)` : ""}, stav k {meta.capturedAt}.
+          Win rate frakce {meta.siteStats.winRate} % ({meta.siteStats.games} her, {meta.siteStats.players} hráčů, {meta.siteStats.window}). Použito {meta.listsUsed} čitelných vítězných listů z posledních {meta.days} dní {metaSourceText(metaSrc)}{metaSrc === "all" ? ` (z toho ${meta.listsRtt} z RTT)` : ""}, stav k {meta.capturedAt}.
         </div>
         <div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 4 }}>
-          Zdroj: <a href={meta.source} target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)" }}>listhammer.info</a>. Data jsou uložený snímek posledních 30 dní{meta.period ? ` (${meta.period})` : ""}, ne živé; až zestárnou, je potřeba je znovu stáhnout. Frakce bez čitelných listů tu nejsou.
+          Zdroj: <a href={meta.source} target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)" }}>listhammer.info</a>. Data jsou uložený snímek posledních {META_MAX_DAYS} dní, zobrazené období {meta.days} dní{meta.period ? ` (${meta.period})` : ""}, ne živé; až zestárnou, je potřeba je znovu stáhnout. Frakce bez čitelných listů tu nejsou.
         </div>
       </div>
 

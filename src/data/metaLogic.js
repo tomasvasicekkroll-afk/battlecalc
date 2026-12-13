@@ -1,6 +1,6 @@
 // Tournament meta logic: decodes the compact list data (metaRaw.js, metaRawRtt.js) and builds
-//  - metaLists(source): the last-30-days detachment groups the "Stavba armády" view shows,
-//  - idealList(): the "ideal list" for a faction + disposition (+ detachment) from ~2 months of lists.
+//  - metaLists(source, days): the detachment groups of the last `days` days ("Stavba armády"),
+//  - idealList(): the "ideal list" for a faction + disposition (+ detachment) from the same window.
 // Same grouping rules everywhere: a unit is only counted in lists that use the SAME detachment(s).
 // Sources: "gt" = 16+ player events (metaRaw.js), "rtt" = RTT lists (metaRawRtt.js, lists that
 // are also in the GT data are dropped), "all" = both together.
@@ -17,6 +17,12 @@ export const META_SOURCES = [
 export const META_RTT_AVAILABLE = Object.values(META_RAW_RTT.factions || {}).some((F) => F.lists && F.lists.length);
 export const META_RTT_CAPTURED = META_RAW_RTT.capturedAt || null;
 export const normMetaSource = (src) => (src === "rtt" || src === "all") && META_RTT_AVAILABLE ? src : "gt";
+// Time window of the meta views (days before the capture date). The data files hold `periodDays`
+// days (about 2 months); the user picks a shorter window or the whole period.
+export const META_MAX_DAYS = Math.max(META_RAW.periodDays || 62, META_RAW_RTT.periodDays || 0);
+export const META_DAY_OPTIONS = [...new Set([14, 30, META_MAX_DAYS].filter((d) => d <= META_MAX_DAYS))];
+export const META_DEFAULT_DAYS = META_DAY_OPTIONS.includes(30) ? 30 : META_MAX_DAYS;
+export const normMetaDays = (d) => (META_DAY_OPTIONS.includes(Number(d)) ? Number(d) : META_DEFAULT_DAYS);
 const dayToDate = (d) => new Date(Date.UTC(2026, 0, 1 + d)).toISOString().slice(0, 10);
 const dateToDay = (s) => Math.round((Date.parse(s) - Date.UTC(2026, 0, 1)) / 86400000);
 const median = (a) => {
@@ -68,6 +74,12 @@ const capDayOf = (src) => {
 };
 const capturedOf = (src) => dayToDate(capDayOf(src));
 const periodDaysOf = (src) => (src === "rtt" ? META_RAW_RTT.periodDays || META_RAW.periodDays : src === "all" ? Math.max(META_RAW.periodDays, META_RAW_RTT.periodDays || 0) : META_RAW.periodDays);
+// lists of a faction inside the chosen window
+const windowLists = (name, src, days) => {
+  const s = normMetaSource(src);
+  const from = capDayOf(s) - Math.min(normMetaDays(days), periodDaysOf(s));
+  return decodeFaction(name, s).filter((L) => L.day >= from);
+};
 const factionNamesOf = (src) => {
   const gt = Object.keys(META_RAW.factions);
   const rtt = Object.keys(META_RAW_RTT.factions || {});
@@ -158,15 +170,17 @@ function metaGroups(lists) {
 }
 
 const metaCache = new Map();
-// Detachment groups of the last 30 days per faction for a source ("gt" | "all" | "rtt").
-export function metaLists(source = "gt") {
+// Detachment groups of the last `days` days per faction for a source ("gt" | "all" | "rtt").
+export function metaLists(source = "gt", days = META_DEFAULT_DAYS) {
   const src = normMetaSource(source);
-  if (metaCache.has(src)) return metaCache.get(src);
+  const win = Math.min(normMetaDays(days), periodDaysOf(src));
+  const ck = src + "|" + win;
+  if (metaCache.has(ck)) return metaCache.get(ck);
   const capDay = capDayOf(src);
   const out = {};
   factionNamesOf(src).forEach((name) => {
     const F = META_RAW.factions[name] || META_RAW_RTT.factions[name];
-    const lists = decodeFaction(name, src).filter((L) => L.day >= capDay - 30);
+    const lists = windowLists(name, src, win);
     if (!lists.length) return;
     const groups = metaGroups(lists);
     if (!Object.keys(groups).length) return;
@@ -175,7 +189,8 @@ export function metaLists(source = "gt") {
       source: F.source,
       source2: src === "all" && META_RAW.factions[name] && META_RAW_RTT.factions[name] ? META_RAW_RTT.factions[name].source : null,
       capturedAt: capturedOf(src),
-      period: `${dayToDate(capDay - 30)} – ${capturedOf(src)}`,
+      period: `${dayToDate(capDay - win)} – ${capturedOf(src)}`,
+      days: win,
       siteStats: (R || F).siteStats,
       listsSeen: lists.length,
       listsUsed: lists.length,
@@ -183,24 +198,24 @@ export function metaLists(source = "gt") {
       groups,
     };
   });
-  metaCache.set(src, out);
+  metaCache.set(ck, out);
   return out;
 }
-export const META_LISTS_30 = metaLists("gt");
+export const META_LISTS_30 = metaLists("gt", 30);
 
 export const META_FACTIONS = factionNamesOf("gt");
-export function metaPeriod(source = "gt") {
+export function metaPeriod(source = "gt", window) {
   const src = normMetaSource(source);
   const cap = capDayOf(src);
-  const days = periodDaysOf(src);
+  const days = window ? Math.min(normMetaDays(window), periodDaysOf(src)) : periodDaysOf(src);
   return { from: dayToDate(cap - days), to: capturedOf(src), days };
 }
 export const META_PERIOD = metaPeriod("gt");
 
 // Detachment combinations available for a faction (+ disposition), with list counts and the
 // average result of those lists. Falls back to all dispositions when the chosen one has < 3 lists.
-export function idealOptions(faction, disp, source = "gt") {
-  const all = decodeFaction(faction, source);
+export function idealOptions(faction, disp, source = "gt", days = META_MAX_DAYS) {
+  const all = windowLists(faction, source, days);
   const byDisp = disp ? all.filter((L) => L.disp === disp) : all;
   const usedDisp = !disp || byDisp.length >= 3 ? disp || "" : "";
   const pool = usedDisp ? byDisp : all;
@@ -221,9 +236,9 @@ export function idealOptions(faction, disp, source = "gt") {
 // disposition, cut to the points budget, plus the real list that matches the consensus best.
 // `dets` = the detachments the user ticked (empty = the most common combination); `exact` = only
 // lists with exactly these detachments (otherwise lists that use at least these).
-export function idealList(faction, disp, dets, exact, budget, source = "gt") {
-  const opts = idealOptions(faction, disp, source);
-  const all = decodeFaction(faction, source);
+export function idealList(faction, disp, dets, exact, budget, source = "gt", days = META_MAX_DAYS) {
+  const opts = idealOptions(faction, disp, source, days);
+  const all = windowLists(faction, source, days);
   const pool = opts.usedDisp ? all.filter((L) => L.disp === opts.usedDisp) : all;
   let lists;
   let combo;
@@ -330,6 +345,6 @@ export function idealList(faction, disp, dets, exact, budget, source = "gt") {
     allRows: rows,
     rep,
     nRtt: lists.filter((L) => L.ev === "rtt").length,
-    period: metaPeriod(source),
+    period: metaPeriod(source, days),
   };
 }
