@@ -1,0 +1,69 @@
+# Refreshes the tournament data of "Stavba armády" (src/data/metaRaw.js + metaRawRtt.js) from
+# listhammer.info. Started by the "Aktualizovat data" button in the app (api/meta-refresh.js),
+# by hand in the Actions tab, or every Monday. Commits to master; Vercel then redeploys the app.
+name: Refresh tournament data
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-meta
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          npm ci
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      - name: Scrape listhammer.info (GTs and GTs + RTTs in parallel)
+        working-directory: tools/meta
+        run: |
+          node run-scrape.cjs raw_export.json gt > gt.log 2>&1 &
+          node run-scrape.cjs raw_export_rtt.json rtt > rtt.log 2>&1 &
+          wait
+          cat gt.log rtt.log
+      - name: Build data files
+        working-directory: tools/meta
+        run: |
+          # refuse to overwrite good data with a broken scrape
+          python -c "
+          import json, sys
+          for f in ('raw_export.json', 'raw_export_rtt.json'):
+              d = json.load(open(f))
+              n = sum(len(v['lists']) for v in d.values())
+              print(f, len(d), 'factions', n, 'lists')
+              if len(d) < 15 or n < 200: sys.exit('too little data in ' + f)
+          "
+          python build_raw.py raw_export.json 62
+          python build_raw.py raw_export_rtt.json 62 --rtt
+          rm -f raw_export.json raw_export_rtt.json gt.log rtt.log
+      - name: Check the app builds
+        run: npm run build
+      - name: Commit
+        run: |
+          git config user.name "battlecalc-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/data/metaRaw.js src/data/metaRawRtt.js
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          git commit -m "Tournament data refresh $(date -u +%Y-%m-%d) (listhammer.info, GTs + RTTs)"
+          git push origin HEAD:master

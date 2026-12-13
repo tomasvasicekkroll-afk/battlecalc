@@ -1,5 +1,25 @@
 # Refreshing the tournament-meta data ("Stavba armády" and "Ideální list")
 
+## Automatic: button "Aktualizovat data" (Ideální list) / GitHub Action
+
+`.github/workflows/refresh-meta.yml` does the whole refresh of `metaRaw.js` + `metaRawRtt.js` in
+headless Chromium (`run-scrape.cjs`, about an hour), checks the build and commits to `master`;
+Vercel then redeploys. It runs every Monday, by hand in the Actions tab, or from the button in the
+app, which calls `api/meta-refresh.js` (a Vercel function). One-time setup:
+
+1. GitHub → Settings → Developer settings → Fine-grained tokens: a token for this repository only,
+   permission **Actions: Read and write**.
+2. Vercel → project → Settings → Environment Variables: `GITHUB_DISPATCH_TOKEN` = that token
+   (optional: `META_REFRESH_EMAILS` = comma-separated emails allowed to press the button;
+   without it any logged-in user can). Redeploy.
+3. The workflow must be on `master` (GitHub only starts workflows from the default branch).
+
+Locally: `npm i --no-save playwright && npx playwright install chromium`, then in `tools/meta`
+`node run-scrape.cjs raw_export.json gt`, `node run-scrape.cjs raw_export_rtt.json rtt` and the
+two `build_raw.py` calls below.
+
+## By hand in the browser pane
+
 `src/data/metaRaw.js` holds the raw 4-1-or-better lists of 16+ player events from
 https://listhammer.info (11th edition) for the last ~62 days, one compact row per list. The app
 (`src/data/metaLogic.js`) derives everything from it at runtime:

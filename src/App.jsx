@@ -8813,6 +8813,86 @@ function MetaSourcePicker({ value, onChange }) {
     </div>
   );
 }
+// "Aktualizovat data": starts the GitHub workflow that downloads fresh lists from listhammer.info
+// (api/meta-refresh.js). The app gets the new data after the workflow commits and Vercel redeploys.
+const META_CAPTURED_GT = metaPeriod("gt").to;
+function MetaRefreshButton() {
+  const [run, setRun] = useState(null);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      const r = await fetch("/api/meta-refresh");
+      if (r.status === 501) return setMsg("Aktualizace z appky ještě není nastavená (chybí GITHUB_DISPATCH_TOKEN na Vercelu).");
+      if (!r.ok || !(r.headers.get("content-type") || "").includes("json")) return setMsg("Aktualizace jde spustit jen v nasazené appce (na Vercelu).");
+      const j = await r.json();
+      setRun(j.run);
+    } catch {
+      setMsg("Nepodařilo se zjistit stav aktualizace.");
+    }
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const running = run && run.status !== "completed";
+  useEffect(() => {
+    if (!running) return undefined;
+    const t = setInterval(load, 60000);
+    return () => clearInterval(t);
+  }, [running, load]);
+  const start = async () => {
+    setBusy(true);
+    setMsg("");
+    try {
+      const { data } = supabase ? await supabase.auth.getSession() : { data: {} };
+      const token = data && data.session ? data.session.access_token : "";
+      const r = await fetch("/api/meta-refresh", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 202) {
+        setMsg("Spuštěno. Stahování trvá asi hodinu, pak se appka sama nasadí znovu - potom stačí obnovit stránku.");
+        setTimeout(load, 8000);
+      } else if (r.status === 409) {
+        setMsg("Aktualizace už běží.");
+        setRun(j.run);
+      } else if (r.status === 401) setMsg("Musíš být přihlášený.");
+      else if (r.status === 403) setMsg("Tvůj účet nemá povolené spouštět aktualizaci.");
+      else if (r.status === 501) setMsg("Aktualizace z appky ještě není nastavená (chybí GITHUB_DISPATCH_TOKEN na Vercelu).");
+      else setMsg("Nepodařilo se spustit: " + (j.error || r.status));
+    } catch {
+      setMsg("Nepodařilo se spustit (jen v nasazené appce).");
+    }
+    setBusy(false);
+  };
+  const when = (t) => (t ? new Date(t).toLocaleString("cs-CZ", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
+  const state = !run
+    ? ""
+    : running
+      ? `Běží od ${when(run.startedAt)} (asi hodinu).`
+      : run.conclusion === "success"
+        ? `Poslední aktualizace doběhla ${when(run.updatedAt)}.`
+        : `Poslední aktualizace ${when(run.updatedAt)} selhala.`;
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 8, marginBottom: 2 }}>
+      <button
+        onClick={start}
+        disabled={busy || running}
+        className="wh40k-btn"
+        style={{ border: "1px solid var(--accent)", background: busy || running ? "transparent" : "var(--accent)", color: busy || running ? "var(--muted)" : "#fff", borderRadius: 6, padding: "6px 12px", fontSize: 12, fontWeight: 700, cursor: busy || running ? "default" : "pointer" }}
+      >
+        {running ? "Aktualizace běží…" : busy ? "Spouštím…" : "Aktualizovat data"}
+      </button>
+      <span style={{ fontSize: 11, color: "var(--muted)" }}>
+        Data k {META_CAPTURED_GT}. {state}{" "}
+        {run && run.url && (
+          <a href={run.url} target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)" }}>
+            detail
+          </a>
+        )}
+      </span>
+      {msg && <div style={{ width: "100%", fontSize: 11.5, color: "var(--amber)" }}>{msg}</div>}
+    </div>
+  );
+}
 function metaForFaction(faction, source = "gt") {
   const META_LISTS = metaLists(source);
   const f0 = metaNorm(faction);
@@ -9079,6 +9159,7 @@ function BuilderView({ library, armies, onSaveArmy, onBack }) {
         <div style={h}>Ideální list (posledních {META_PERIOD.days} dní)</div>
         <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 8, lineHeight: 1.45 }}>
           Vyber frakci (nahoře), dispozici a zaškrtni detachmenty, které chceš hrát (nebo nech nejčastější kombinaci). Appka vezme vítězné turnajové listy {metaSourceText(metaSrc)} od {META_PERIOD.from} do {META_PERIOD.to}, které hrály tyto detachmenty, a poskládá z nich list do zvolených bodů.
+          <MetaRefreshButton />
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 8 }}>
           <span style={{ fontSize: 12, color: "var(--muted)" }}>Dispozice:</span>
@@ -10051,7 +10132,7 @@ function ManualView({ onBack }) {
 
       <ManualSection num="08" title="Herní deska">
         <ManualP>
-          <ManualPath>Herní deska</ManualPath> — vizuální bojiště na míru. Zaškrtni jednotky z knihovny do <b>Moje jednotky</b> nebo <b>Jednotky protihráče</b> — objeví se jako tokeny (jeden na každý model), přetáhni je na místo. Nad seznamem vybereš uloženou armádu (třeba z New Recruit) — seznam se zúží na její jednotky a „Dát celou armádu na desku“ je rozmístí najednou; „Nahrát z New Recruit (JSON)“ nahraje nový export rovnou na tuhle stranu i s base sizy ze sloupce Base. Tažením modelu hýbeš celou jednotkou (tlačítko v liště přepne na jeden model, Alt při tažení přepne na opak; Shift při tažení vezme vždy jen jeden model — třeba když ho chceš nacpat za zeď). Víc modelů označíš tažením myší po prázdné desce (Shift přidává, Shift+klik na model ho přidá/odebere) — pak se všechny označené hýbou spolu. Kolečkem myši nad modelem otočíš celou jednotku (nebo označené modely, nebo jeden model — stejná pravidla jako při tažení); kolečko dolů otáčí po směru hodin, Shift = jemné kroky po 5°. Třetí vzhled „Grimdark“ přidává ocelové a zlaté rámečky, obrázky hrdinů v hlavičce a cheat sheet ve stylu pergamenové tabulky (tisk zůstává černobílý). Taktický vzhled má vlastní sadu ikon (domů, kalkulačka, knihovna, historie, nastavení, koš atd.). Vzhled aplikace přepneš v Nastavení (ozubené kolečko → Vzhled): „Základní“ nebo „Taktický“ (sytě modrý HUD, hexagonové tokeny, texturované podložky, kompas a měřítko na desce). Záložka „Stavba“ (Stavba armády): nahoře „Týmovka: kdo proti komu“ - zadáš až 5 svých armád (frakce + dispozice) a až 5 soupeřových (frakce a volitelně dispozice; ta se do výpočtu dostane jako úprava podle tabulky dispozice proti dispozici z listhammeru, údaj „pp“ = procentní body), vybereš období (poslední 4 týdny ze všech hráčů listhammeru, nebo vítězné listy za 4 týdny / 2 / 3 měsíce / vlastní počet dní) a appka ukáže šance na výhru armáda vs armáda a u tvé dispozice i podle ní (když je dost her), nejlepší a nejhorší soupeře a doporučené přiřazení. Pod tím „Ideální list“ - vybereš frakci, dispozici a body a appka z turnajových listů 4-1 a lépe za poslední dva měsíce (se stejnými detachmenty) poskládá konsenzuální list, ukáže nejčastější detachmenty, enhancements a nejpodobnější skutečný list, a ve sloupci Máš porovná s tvou knihovnou. Nahoře v „Frakce a data“ přepínáš zdroj listů: „Velké turnaje (16+)“, „Velké + RTT“ nebo „Jen RTT“ (menší turnaje; jde vybrat, až jsou RTT data stažená) - platí pro přehled, Ideální list i Porovnání s metou. Dál přehled toho, co se hraje na turnajích (snímek z listhammer.info za posledních 30 dní (ke dni 26. 10. 2026) pro všechny frakce 40k, kde jsou čitelné listy) - detachmenty, typické jednotky a počty kusů, enhancements - a návrh listu z tvé knihovny na zvolený počet bodů, který můžeš uložit jako armádu. V Armáda je u vybrané armády „Porovnání s metou“: shoda tvého listu s vítěznými listy se stejným detachmentem (jednotky z listů s jiným detachmentem se nepočítají); detachment se čte z importu z New Recruit, jinak ho vybereš. Tlačítko „Nasazení“ (Rádce nasazení): navrhne pro každou rozmístěnou jednotku místo v tvé zóně - střelce na výhledy z krytu, jednotky na blízko skryté, ale v dosahu chargu, levné jednotky dopředu jako screen a na objektivy; styl armády vybere sám podle soupeře (když ho zadáš na desku nebo vybereš jeho armádu; jinak podle frakce), můžeš ho přepsat a zvolit, jestli hraješ první nebo druhý. Tlačítko „Rozmístit armádu ideálně“ dá vybranou armádu na desku a rovnou ji rozmístí. Podle Core Rules 11. edice (Wahapedia) počítá: Scout pohyb (musí skončit > 8″ od soupeře), Infiltrators (kamkoli > 8″ od soupeřovy zóny), pravidlo Hidden (pěchota v terénu je vidět jen do 15″) a charge s dosahem 2″ (engagement range). Dál se počítá se Scout pohybem: soupeřovy Scout jednotky mají větší dosah a tvoje Scout jednotky se nasadí do zóny a modrý kroužek ukazuje, kam je před prvním tahem posunout (odtud se počítá výhled a hrozby; Scout nesmí skončit blíž než 8″ od soupeře). Drahé jednotky se víc střeží před palbou, takže se nestaví dopředu na očích. Návrh je na desce zlaté přerušované kroužky s číslem; „Přijmout“ jednotku přesune, „Přijmout vše“ přesune všechny. Je to heuristika podle běžných turnajových rad. Tlačítko „Rádce“: klikni na svůj token a pod deskou se objeví rada pro jeho jednotku - na koho střílet nebo útočit (podle očekávaných bodů, s ohledem na dosah zbraní, viditelnost, pohyb a šanci na charge), kdo ti příští kolo hrozí a kde je nejbližší objektiv. Nejlepší cíl má na desce zlatý přerušovaný kroužek. Odhady jsou orientační. Tlačítko „Dosah pohybu“ kreslí kolem jednotek dva obrysy: tyrkysový = maximální pohyb (M), žlutý = maximální advance (M + 6″), oboje od okraje podstavy; když je něco vybráno nebo taženo, ukáže se jen to, jinak všechny jednotky. M se načítá z importu z New Recruit (u starších jednotek list nahraj znovu nebo M dopiš v knihovně). Tlačítko „Linie palby“ ukazuje, na koho vidí jednotka, kterou táhneš (nebo kterou vybereš klikem jako útočníka): zelená čára = vidí a vzdálenost v palcích; zakryté jednotky se nekreslí; zelený kroužek je kolem nepřátelských modelů, které vidí. Navíc se kolem modelu kreslí teoretický výhled: zelená plocha je, kam model vidí, oranžové paprsky končí na terénu, který ho kryje (za ním je v krytu); při tažení se hýbou s modelem. Podle pravidel 11. edice zakrývá celá plocha terénu (podložky, ruiny, zdi, lesy; krátery a objektivy ne). Model, jehož podstava se oblasti dotýká, skrz ni vidí. Desku můžeš otočit o 90° tlačítkem „Otočit“ (jen pohled, data zůstávají) a přibližovat tlačítky lupy nebo Ctrl + kolečkem (na touchpadu štípnutím) kolem kurzoru; přiblíženou desku posouváš posuvníky. Podložky jsou standardně zamčené (tlačítko „Terén zamčený“ v liště nad deskou) — táhneš jen modely, terén se nehne; odemknutím ho zase přesouváš a upravuješ. Velikost tokenu vychází z base size jednotky — přímo u jednotky v knihovně je malý rozklikávací seznam se standardními velikostmi (25 až 160mm kulaté, plus běžné oválné jako 90×52mm), není potřeba kvůli tomu otvírat celou editaci.
+          <ManualPath>Herní deska</ManualPath> — vizuální bojiště na míru. Zaškrtni jednotky z knihovny do <b>Moje jednotky</b> nebo <b>Jednotky protihráče</b> — objeví se jako tokeny (jeden na každý model), přetáhni je na místo. Nad seznamem vybereš uloženou armádu (třeba z New Recruit) — seznam se zúží na její jednotky a „Dát celou armádu na desku“ je rozmístí najednou; „Nahrát z New Recruit (JSON)“ nahraje nový export rovnou na tuhle stranu i s base sizy ze sloupce Base. Tažením modelu hýbeš celou jednotkou (tlačítko v liště přepne na jeden model, Alt při tažení přepne na opak; Shift při tažení vezme vždy jen jeden model — třeba když ho chceš nacpat za zeď). Víc modelů označíš tažením myší po prázdné desce (Shift přidává, Shift+klik na model ho přidá/odebere) — pak se všechny označené hýbou spolu. Kolečkem myši nad modelem otočíš celou jednotku (nebo označené modely, nebo jeden model — stejná pravidla jako při tažení); kolečko dolů otáčí po směru hodin, Shift = jemné kroky po 5°. Třetí vzhled „Grimdark“ přidává ocelové a zlaté rámečky, obrázky hrdinů v hlavičce a cheat sheet ve stylu pergamenové tabulky (tisk zůstává černobílý). Taktický vzhled má vlastní sadu ikon (domů, kalkulačka, knihovna, historie, nastavení, koš atd.). Vzhled aplikace přepneš v Nastavení (ozubené kolečko → Vzhled): „Základní“ nebo „Taktický“ (sytě modrý HUD, hexagonové tokeny, texturované podložky, kompas a měřítko na desce). Záložka „Stavba“ (Stavba armády): nahoře „Týmovka: kdo proti komu“ - zadáš až 5 svých armád (frakce + dispozice) a až 5 soupeřových (frakce a volitelně dispozice; ta se do výpočtu dostane jako úprava podle tabulky dispozice proti dispozici z listhammeru, údaj „pp“ = procentní body), vybereš období (poslední 4 týdny ze všech hráčů listhammeru, nebo vítězné listy za 4 týdny / 2 / 3 měsíce / vlastní počet dní) a appka ukáže šance na výhru armáda vs armáda a u tvé dispozice i podle ní (když je dost her), nejlepší a nejhorší soupeře a doporučené přiřazení. Pod tím „Ideální list“ - tlačítko „Aktualizovat data“ spustí stažení čerstvých listů z listhammer.info (trvá asi hodinu, pak se appka sama nasadí znovu); vybereš frakci, dispozici a body a appka z turnajových listů 4-1 a lépe za poslední dva měsíce (se stejnými detachmenty) poskládá konsenzuální list, ukáže nejčastější detachmenty, enhancements a nejpodobnější skutečný list, a ve sloupci Máš porovná s tvou knihovnou. Nahoře v „Frakce a data“ přepínáš zdroj listů: „Velké turnaje (16+)“, „Velké + RTT“ nebo „Jen RTT“ (menší turnaje; jde vybrat, až jsou RTT data stažená) - platí pro přehled, Ideální list i Porovnání s metou. Dál přehled toho, co se hraje na turnajích (snímek z listhammer.info za posledních 30 dní (ke dni 26. 10. 2026) pro všechny frakce 40k, kde jsou čitelné listy) - detachmenty, typické jednotky a počty kusů, enhancements - a návrh listu z tvé knihovny na zvolený počet bodů, který můžeš uložit jako armádu. V Armáda je u vybrané armády „Porovnání s metou“: shoda tvého listu s vítěznými listy se stejným detachmentem (jednotky z listů s jiným detachmentem se nepočítají); detachment se čte z importu z New Recruit, jinak ho vybereš. Tlačítko „Nasazení“ (Rádce nasazení): navrhne pro každou rozmístěnou jednotku místo v tvé zóně - střelce na výhledy z krytu, jednotky na blízko skryté, ale v dosahu chargu, levné jednotky dopředu jako screen a na objektivy; styl armády vybere sám podle soupeře (když ho zadáš na desku nebo vybereš jeho armádu; jinak podle frakce), můžeš ho přepsat a zvolit, jestli hraješ první nebo druhý. Tlačítko „Rozmístit armádu ideálně“ dá vybranou armádu na desku a rovnou ji rozmístí. Podle Core Rules 11. edice (Wahapedia) počítá: Scout pohyb (musí skončit > 8″ od soupeře), Infiltrators (kamkoli > 8″ od soupeřovy zóny), pravidlo Hidden (pěchota v terénu je vidět jen do 15″) a charge s dosahem 2″ (engagement range). Dál se počítá se Scout pohybem: soupeřovy Scout jednotky mají větší dosah a tvoje Scout jednotky se nasadí do zóny a modrý kroužek ukazuje, kam je před prvním tahem posunout (odtud se počítá výhled a hrozby; Scout nesmí skončit blíž než 8″ od soupeře). Drahé jednotky se víc střeží před palbou, takže se nestaví dopředu na očích. Návrh je na desce zlaté přerušované kroužky s číslem; „Přijmout“ jednotku přesune, „Přijmout vše“ přesune všechny. Je to heuristika podle běžných turnajových rad. Tlačítko „Rádce“: klikni na svůj token a pod deskou se objeví rada pro jeho jednotku - na koho střílet nebo útočit (podle očekávaných bodů, s ohledem na dosah zbraní, viditelnost, pohyb a šanci na charge), kdo ti příští kolo hrozí a kde je nejbližší objektiv. Nejlepší cíl má na desce zlatý přerušovaný kroužek. Odhady jsou orientační. Tlačítko „Dosah pohybu“ kreslí kolem jednotek dva obrysy: tyrkysový = maximální pohyb (M), žlutý = maximální advance (M + 6″), oboje od okraje podstavy; když je něco vybráno nebo taženo, ukáže se jen to, jinak všechny jednotky. M se načítá z importu z New Recruit (u starších jednotek list nahraj znovu nebo M dopiš v knihovně). Tlačítko „Linie palby“ ukazuje, na koho vidí jednotka, kterou táhneš (nebo kterou vybereš klikem jako útočníka): zelená čára = vidí a vzdálenost v palcích; zakryté jednotky se nekreslí; zelený kroužek je kolem nepřátelských modelů, které vidí. Navíc se kolem modelu kreslí teoretický výhled: zelená plocha je, kam model vidí, oranžové paprsky končí na terénu, který ho kryje (za ním je v krytu); při tažení se hýbou s modelem. Podle pravidel 11. edice zakrývá celá plocha terénu (podložky, ruiny, zdi, lesy; krátery a objektivy ne). Model, jehož podstava se oblasti dotýká, skrz ni vidí. Desku můžeš otočit o 90° tlačítkem „Otočit“ (jen pohled, data zůstávají) a přibližovat tlačítky lupy nebo Ctrl + kolečkem (na touchpadu štípnutím) kolem kurzoru; přiblíženou desku posouváš posuvníky. Podložky jsou standardně zamčené (tlačítko „Terén zamčený“ v liště nad deskou) — táhneš jen modely, terén se nehne; odemknutím ho zase přesouváš a upravuješ. Velikost tokenu vychází z base size jednotky — přímo u jednotky v knihovně je malý rozklikávací seznam se standardními velikostmi (25 až 160mm kulaté, plus běžné oválné jako 90×52mm), není potřeba kvůli tomu otvírat celou editaci.
         </ManualP>
         <ManualUl
           items={[
