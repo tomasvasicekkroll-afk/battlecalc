@@ -3,7 +3,7 @@
 //   window.__LH.runFaction("/factions/<slug>")  -> collects + aggregates one faction (last 30 days)
 //   window.__LH.compact("/factions/<slug>")     -> trimmed object that goes into the data file
 // RTT run: set `window.__RTT = true;` before pasting. runFaction then turns on the site's RTT
-// switch (any button / checkbox / toggle / option whose text mentions RTT) before collecting;
+// switch (the "GTs + RTTs" button: 8+ player events, GTs included) before collecting;
 // if it is not found, set `window.__RTT_SELECTOR = "<css selector of the switch>"`.
 // Check with `__LH.rttStatus()` on one faction first. It does not matter if the switch shows
 // RTTs only or RTTs together with the big events: the app drops lists that are in both files.
@@ -167,8 +167,9 @@ function realClick(el) {
 const RTT_RE = /\bRTTs?\b|rogue trader/i;
 function rttControl() {
   if (window.__RTT_SELECTOR) return document.querySelector(window.__RTT_SELECTOR);
-  const cands = [...document.querySelectorAll("button, label, [role=switch], [role=checkbox], [role=option], [role=tab], .p-togglebutton, .p-selectbutton *, .p-checkbox, .p-toggleswitch, li")];
-  return cands.find((el) => RTT_RE.test(el.innerText || el.getAttribute("aria-label") || "") && (el.innerText || "").length < 60) || null;
+  // the faction page has a select button "GTs" / "GTs + RTTs" (8+ player events)
+  const btns = [...document.querySelectorAll(".p-togglebutton, .p-selectbutton button, button, [role=switch], [role=checkbox], label")];
+  return btns.find((el) => /^GTs?\s*\+\s*RTTs?$/i.test((el.innerText || "").trim())) || btns.find((el) => RTT_RE.test(el.innerText || el.getAttribute("aria-label") || "") && (el.innerText || "").trim().length < 25) || null;
 }
 // Is the RTT switch on? (checkbox / switch / pressed / highlighted)
 function rttOn(el) {
@@ -184,9 +185,8 @@ async function enableRtt() {
   const el = rttControl();
   if (!el) return false;
   if (!rttOn(el)) { realClick(el); await sleep(2500); }
-  const opt = [...document.querySelectorAll("[role=option], li")].find((x) => RTT_RE.test(x.innerText || "") && (x.innerText || "").length < 60);
-  if (opt && opt !== el && !rttOn(opt)) { realClick(opt); await sleep(2500); }
-  return true;
+  if (!rttOn(el)) { el.click(); await sleep(2500); }
+  return rttOn(el);
 }
 async function runFaction(href) {
   await closeDialog();
@@ -197,6 +197,11 @@ async function runFaction(href) {
   await sleep(1500);
   const sw = [...document.querySelectorAll("button")].find((x) => /Switch to Last 4 Weeks/i.test(x.innerText));
   if (sw) { sw.click(); await sleep(2500); }
+  if (!window.__RTT) {
+    // big events only: make sure the site is on "GTs" (it may remember the RTT choice)
+    const gt = [...document.querySelectorAll(".p-togglebutton, button")].find((el) => /^GTs?$/i.test((el.innerText || "").trim()));
+    if (gt && !rttOn(gt)) { realClick(gt); await sleep(2500); }
+  }
   if (window.__RTT && !(await enableRtt())) return { error: "RTT switch not found (set window.__RTT_SELECTOR)", listsSeen: 0, listsUsed: 0, groups: {} };
   let stats = pageStats();
   const hasBtn = () => [...document.querySelectorAll("button")].find((x) => (x.getAttribute("aria-label") || "").includes("army list"));
