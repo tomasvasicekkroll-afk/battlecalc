@@ -2,6 +2,11 @@
 // faction page is open in the browser pane. It installs window.__LH; see README.md for the flow:
 //   window.__LH.runFaction("/factions/<slug>")  -> collects + aggregates one faction (last 30 days)
 //   window.__LH.compact("/factions/<slug>")     -> trimmed object that goes into the data file
+// RTT run: set `window.__RTT = true;` before pasting. runFaction then turns on the site's RTT
+// switch (any button / checkbox / toggle / option whose text mentions RTT) before collecting;
+// if it is not found, set `window.__RTT_SELECTOR = "<css selector of the switch>"`.
+// Check with `__LH.rttStatus()` on one faction first. It does not matter if the switch shows
+// RTTs only or RTTs together with the big events: the app drops lists that are in both files.
 // (keep results in window.__OUT, then return "JSONSTART" + JSON.stringify(out) + "JSONEND").
 (() => {
 const DISP = ["Purge the Foe", "Take and Hold", "Priority Assets", "Disruption", "Reconnaissance"];
@@ -154,6 +159,35 @@ async function closeDialog() {
   if (x) x.click(); else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   await sleep(400);
 }
+// Full pointer sequence: the PrimeVue controls of listhammer ignore a plain .click().
+function realClick(el) {
+  const o = { bubbles: true, cancelable: true, view: window };
+  ["pointerdown", "mousedown", "pointerup", "mouseup", "click"].forEach((t) => el.dispatchEvent(t.startsWith("pointer") ? new PointerEvent(t, o) : new MouseEvent(t, o)));
+}
+const RTT_RE = /\bRTTs?\b|rogue trader/i;
+function rttControl() {
+  if (window.__RTT_SELECTOR) return document.querySelector(window.__RTT_SELECTOR);
+  const cands = [...document.querySelectorAll("button, label, [role=switch], [role=checkbox], [role=option], [role=tab], .p-togglebutton, .p-selectbutton *, .p-checkbox, .p-toggleswitch, li")];
+  return cands.find((el) => RTT_RE.test(el.innerText || el.getAttribute("aria-label") || "") && (el.innerText || "").length < 60) || null;
+}
+// Is the RTT switch on? (checkbox / switch / pressed / highlighted)
+function rttOn(el) {
+  if (!el) return false;
+  const inp = el.querySelector && el.querySelector("input[type=checkbox]");
+  if (inp) return inp.checked;
+  const a = el.getAttribute("aria-checked") || el.getAttribute("aria-pressed") || el.getAttribute("aria-selected");
+  if (a != null) return a === "true";
+  return /p-highlight|p-togglebutton-checked|p-checkbox-checked|p-toggleswitch-checked|active|selected/.test(el.className || "");
+}
+function rttStatus() { const el = rttControl(); return el ? { found: true, text: (el.innerText || "").trim(), tag: el.tagName, cls: String(el.className || ""), on: rttOn(el) } : { found: false }; }
+async function enableRtt() {
+  const el = rttControl();
+  if (!el) return false;
+  if (!rttOn(el)) { realClick(el); await sleep(2500); }
+  const opt = [...document.querySelectorAll("[role=option], li")].find((x) => RTT_RE.test(x.innerText || "") && (x.innerText || "").length < 60);
+  if (opt && opt !== el && !rttOn(opt)) { realClick(opt); await sleep(2500); }
+  return true;
+}
 async function runFaction(href) {
   await closeDialog();
   const a = document.querySelector('a[href="' + href + '"]');
@@ -163,6 +197,7 @@ async function runFaction(href) {
   await sleep(1500);
   const sw = [...document.querySelectorAll("button")].find((x) => /Switch to Last 4 Weeks/i.test(x.innerText));
   if (sw) { sw.click(); await sleep(2500); }
+  if (window.__RTT && !(await enableRtt())) return { error: "RTT switch not found (set window.__RTT_SELECTOR)", listsSeen: 0, listsUsed: 0, groups: {} };
   let stats = pageStats();
   const hasBtn = () => [...document.querySelectorAll("button")].find((x) => (x.getAttribute("aria-label") || "").includes("army list"));
   for (let i = 0; i < 60 && !hasBtn(); i++) await sleep(300);
@@ -222,6 +257,6 @@ function exportRaw(hrefs) {
   return out;
 }
 window.__OUT = window.__OUT || {};
-window.__LH = { parseList, aggregate, collectOpen, pageStats, factions, runFaction, compact, exportRaw, dlg, dateOf, CUTOFF };
-return { now: NOW.toISOString(), cutoff: CUTOFF.toISOString(), factions: factions().length };
+window.__LH = { rttStatus, enableRtt, realClick, parseList, aggregate, collectOpen, pageStats, factions, runFaction, compact, exportRaw, dlg, dateOf, CUTOFF };
+return { now: NOW.toISOString(), cutoff: CUTOFF.toISOString(), factions: factions().length, rtt: !!window.__RTT, rttSwitch: rttStatus() };
 })()

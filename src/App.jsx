@@ -45,7 +45,7 @@ import {
   Copy as LucideCopy,
 } from "lucide-react";
 import { storage } from "./lib/storage";
-import { META_LISTS_30 as META_LISTS, idealList, META_PERIOD } from "./data/metaLogic";
+import { metaLists, idealList, metaPeriod, META_SOURCES, META_RTT_AVAILABLE, META_RTT_CAPTURED, normMetaSource } from "./data/metaLogic";
 import TeamPlanner from "./TeamPlanner";
 import { supabase } from "./lib/supabaseClient";
 
@@ -8763,7 +8763,58 @@ function metaFactionOf(units) {
 }
 // New Recruit catalogue names that differ from listhammer's faction names.
 const META_FACTION_ALIASES = { adeptusastartes: "Space Marines", genestealercults: "Genestealer Cult", tauempire: "T'au Empire", tau: "T'au Empire", imperialguard: "Astra Militarum", "": "" };
-function metaForFaction(faction) {
+// Which tournament lists the meta views use: "gt" (16+ players), "all" (+ RTT) or "rtt" (RTT only).
+// Remembered in the browser, shared by "Stavba armády" and "Porovnání s metou".
+const META_SOURCE_KEY = "battlecalc:metaSource";
+function useMetaSource() {
+  const [src, setSrc] = useState(() => {
+    try {
+      return normMetaSource(localStorage.getItem(META_SOURCE_KEY) || "gt");
+    } catch {
+      return "gt";
+    }
+  });
+  const set = (v) => {
+    const n = normMetaSource(v);
+    setSrc(n);
+    try {
+      localStorage.setItem(META_SOURCE_KEY, n);
+    } catch {
+      /* private mode */
+    }
+  };
+  return [src, set];
+}
+const metaSourceText = (src) => (src === "rtt" ? "jen z RTT" : src === "all" ? "z velkých turnajů (16+) i RTT" : "z velkých turnajů (16+ hráčů)");
+function MetaSourcePicker({ value, onChange }) {
+  return (
+    <div style={{ marginBottom: 8 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+        {META_SOURCES.map((o) => {
+          const on = value === o.key;
+          const dis = o.key !== "gt" && !META_RTT_AVAILABLE;
+          return (
+            <button
+              key={o.key}
+              disabled={dis}
+              onClick={() => onChange(o.key)}
+              className="wh40k-btn"
+              title={dis ? "RTT data zatím nejsou stažená" : ""}
+              style={{ padding: "5px 10px", borderRadius: 6, cursor: dis ? "not-allowed" : "pointer", opacity: dis ? 0.45 : 1, fontSize: 12, fontWeight: 700, border: `1px solid ${on ? "var(--accent)" : "var(--field-border)"}`, background: on ? "var(--accent-dim)" : "var(--field-bg)", color: "var(--text)" }}
+            >
+              {o.label}
+            </button>
+          );
+        })}
+      </div>
+      <div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 4 }}>
+        {META_RTT_AVAILABLE ? `RTT = menší turnaje (Rogue Trader), listy z listhammer.info, stav k ${META_RTT_CAPTURED}. Listy, které jsou i mezi velkými turnaji, se nepočítají dvakrát.` : "RTT data zatím nejsou stažená (viz tools/meta/README.md), proto jde vybrat jen velké turnaje."}
+      </div>
+    </div>
+  );
+}
+function metaForFaction(faction, source = "gt") {
+  const META_LISTS = metaLists(source);
   const f0 = metaNorm(faction);
   if (!f0) return null;
   const f = metaNorm(META_FACTION_ALIASES[f0] || f0);
@@ -8900,15 +8951,19 @@ function MetaGroupSummary({ group }) {
 // Compare a saved army with the winning lists of the SAME detachment (Armáda).
 function MetaCompareCard({ army, units, onPickDetachments }) {
   const [pick, setPick] = useState("");
+  const [metaSrc, setMetaSrc] = useMetaSource();
   const faction = metaFactionOf(units);
-  const f = metaForFaction(faction);
+  const f = metaForFaction(faction, metaSrc);
   const box = { background: "var(--panel)", border: "1px solid var(--field-border)", borderRadius: 10, padding: 10, marginBottom: 14 };
   const title = <div style={{ fontSize: 11, fontWeight: 700, color: "var(--label)", textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 8 }}>Porovnání s metou</div>;
   if (!f) {
     return (
       <>
         {title}
-        <div style={{ ...box, fontSize: 12, color: "var(--muted)" }}>Pro frakci „{faction || "?"}“ zatím nemám data z turnajů (jsou jen: {Object.keys(META_LISTS).join(", ")}).</div>
+        <div style={box}>
+          {META_RTT_AVAILABLE && <MetaSourcePicker value={metaSrc} onChange={(v) => { setMetaSrc(v); setPick(""); }} />}
+          <div style={{ fontSize: 12, color: "var(--muted)" }}>Pro frakci „{faction || "?"}“ zatím nemám data z turnajů {metaSourceText(metaSrc)} (jsou jen: {Object.keys(metaLists(metaSrc)).join(", ")}).</div>
+        </div>
       </>
     );
   }
@@ -8920,6 +8975,7 @@ function MetaCompareCard({ army, units, onPickDetachments }) {
     <>
       {title}
       <div style={box}>
+        {META_RTT_AVAILABLE && <MetaSourcePicker value={metaSrc} onChange={(v) => { setMetaSrc(v); setPick(""); }} />}
         <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 6 }}>
           Detachment tvé armády:{" "}
           <b style={{ color: "var(--text)" }}>{army.detachments && army.detachments.length ? army.detachments.join(" + ") : "neznámý (nahraj list znovu, nebo vyber)"}</b>. Porovnává se jen s listy, které mají stejný detachment; jednotky z listů s jiným detachmentem se nepočítají.
@@ -8952,7 +9008,7 @@ function MetaCompareCard({ army, units, onPickDetachments }) {
               </div>
             )}
             <div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 8 }}>
-              Zdroj: listhammer.info, stav k {f.meta.capturedAt}, {f.meta.listsUsed} čitelných listů z posledních 30 dní. Jde o listy, které skončily 4-1 a lépe, ne o obecnou sílu jednotek.
+              Zdroj: listhammer.info ({metaSourceText(metaSrc)}), stav k {f.meta.capturedAt}, {f.meta.listsUsed} čitelných listů z posledních 30 dní{f.meta.listsRtt ? `, z toho ${f.meta.listsRtt} z RTT` : ""}. Jde o vítězné listy, ne o obecnou sílu jednotek.
             </div>
           </>
         )}
@@ -8963,12 +9019,18 @@ function MetaCompareCard({ army, units, onPickDetachments }) {
 
 // "Stavba armády": meta overview + a suggested list built from the user's own library.
 function BuilderView({ library, armies, onSaveArmy, onBack }) {
+  const [metaSrc, setMetaSrc] = useMetaSource();
+  const META_LISTS = metaLists(metaSrc);
+  const META_PERIOD = metaPeriod(metaSrc);
   const factions = Object.keys(META_LISTS);
-  const ownFaction = metaForFaction(metaFactionOf(library));
-  const [factionKey, setFactionKey] = useState(ownFaction ? ownFaction.key : factions[0]);
+  const ownFaction = metaForFaction(metaFactionOf(library), metaSrc);
+  const [factionPick, setFactionKey] = useState(ownFaction ? ownFaction.key : factions[0]);
+  // a faction may be missing in the other source (e.g. no RTT lists): fall back to the first one
+  const factionKey = META_LISTS[factionPick] ? factionPick : (ownFaction && ownFaction.key) || factions[0];
   const meta = META_LISTS[factionKey];
   const groupKeys = Object.keys(meta.groups);
-  const [groupKey, setGroupKey] = useState(groupKeys[0]);
+  const [groupPick, setGroupKey] = useState(groupKeys[0]);
+  const groupKey = meta.groups[groupPick] ? groupPick : groupKeys[0];
   const [budget, setBudget] = useState(2000);
   const [saved, setSaved] = useState("");
   // Ideal list (last 2 months): disposition + detachment combination picked here.
@@ -8977,7 +9039,7 @@ function BuilderView({ library, armies, onSaveArmy, onBack }) {
   const [idealExact, setIdealExact] = useState(true);
   const [showRep, setShowRep] = useState(false);
   const [copied, setCopied] = useState("");
-  const ideal = useMemo(() => idealList(factionKey, idealDisp, idealDets, idealExact, Number(budget) || 2000), [factionKey, idealDisp, idealDets, idealExact, budget]);
+  const ideal = useMemo(() => idealList(factionKey, idealDisp, idealDets, idealExact, Number(budget) || 2000, metaSrc), [factionKey, idealDisp, idealDets, idealExact, budget, metaSrc]);
   const libHave = useMemo(() => {
     const m = new Map();
     library.forEach((u) => metaUnitNames(u).forEach((nm) => m.set(nm, (m.get(nm) || 0) + 1)));
@@ -8999,13 +9061,14 @@ function BuilderView({ library, armies, onSaveArmy, onBack }) {
 
       <div style={box}>
         <div style={h}>Frakce a data</div>
+        <MetaSourcePicker value={metaSrc} onChange={(v) => { setMetaSrc(v); setIdealDets(null); setCopied(""); setSaved(""); }} />
         <select value={factionKey} onChange={(e) => { setFactionKey(e.target.value); setGroupKey(Object.keys(META_LISTS[e.target.value].groups)[0]); setIdealDets(null); setCopied(""); }} style={{ width: "100%", background: "var(--field-bg)", color: "var(--text)", border: "1px solid var(--field-border)", borderRadius: 6, padding: "6px 8px", fontSize: 12.5, marginBottom: 8 }}>
           {factions.map((k) => (
             <option key={k} value={k}>{k}</option>
           ))}
         </select>
         <div style={{ fontSize: 12, color: "var(--text)", lineHeight: 1.5 }}>
-          Win rate frakce {meta.siteStats.winRate} % ({meta.siteStats.games} her, {meta.siteStats.players} hráčů, {meta.siteStats.window}). Použito {meta.listsUsed} čitelných listů z posledních 30 dní, které skončily 4-1 a lépe, stav k {meta.capturedAt}.
+          Win rate frakce {meta.siteStats.winRate} % ({meta.siteStats.games} her, {meta.siteStats.players} hráčů, {meta.siteStats.window}). Použito {meta.listsUsed} čitelných vítězných listů z posledních 30 dní {metaSourceText(metaSrc)}{metaSrc === "all" ? ` (z toho ${meta.listsRtt} z RTT)` : ""}, stav k {meta.capturedAt}.
         </div>
         <div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 4 }}>
           Zdroj: <a href={meta.source} target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)" }}>listhammer.info</a>. Data jsou uložený snímek posledních 30 dní{meta.period ? ` (${meta.period})` : ""}, ne živé; až zestárnou, je potřeba je znovu stáhnout. Frakce bez čitelných listů tu nejsou.
@@ -9015,7 +9078,7 @@ function BuilderView({ library, armies, onSaveArmy, onBack }) {
       <div style={{ ...box, borderColor: "var(--accent)" }}>
         <div style={h}>Ideální list (posledních {META_PERIOD.days} dní)</div>
         <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 8, lineHeight: 1.45 }}>
-          Vyber frakci (nahoře), dispozici a zaškrtni detachmenty, které chceš hrát (nebo nech nejčastější kombinaci). Appka vezme turnajové listy 4-1 a lépe od {META_PERIOD.from} do {META_PERIOD.to}, které hrály tyto detachmenty, a poskládá z nich list do zvolených bodů.
+          Vyber frakci (nahoře), dispozici a zaškrtni detachmenty, které chceš hrát (nebo nech nejčastější kombinaci). Appka vezme vítězné turnajové listy {metaSourceText(metaSrc)} od {META_PERIOD.from} do {META_PERIOD.to}, které hrály tyto detachmenty, a poskládá z nich list do zvolených bodů.
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 8 }}>
           <span style={{ fontSize: 12, color: "var(--muted)" }}>Dispozice:</span>
@@ -9094,7 +9157,7 @@ function BuilderView({ library, armies, onSaveArmy, onBack }) {
               </button>
             ))}
             <div style={{ fontSize: 13, fontWeight: 800, margin: "10px 0 6px", color: "var(--text)" }}>
-              {ideal.combo.label}: {ideal.combo.n} {ideal.combo.n === 1 ? "list" : ideal.combo.n < 5 ? "listy" : "listů"}, průměrný výsledek {Math.round(ideal.avgRec * 100)} % vyhraných her
+              {ideal.combo.label}: {ideal.combo.n} {ideal.combo.n === 1 ? "list" : ideal.combo.n < 5 ? "listy" : "listů"}, průměrný výsledek {Math.round(ideal.avgRec * 100)} % vyhraných her{metaSrc === "all" && ideal.nRtt ? ` (z toho ${ideal.nRtt} z RTT)` : ""}
             </div>
             {ideal.combo.n < 5 && <div style={{ fontSize: 11.5, color: "var(--amber)", marginBottom: 6 }}>Malý vzorek ({ideal.combo.n} listy): bereš to jen orientačně.</div>}
             <div style={{ overflowX: "auto" }}>
@@ -9150,7 +9213,7 @@ function BuilderView({ library, armies, onSaveArmy, onBack }) {
             {showRep && ideal.rep && (
               <div style={{ marginTop: 8, padding: 8, borderRadius: 6, background: "var(--field-bg)", border: "1px solid var(--field-border)" }}>
                 <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 4 }}>
-                  Skutečný list z {ideal.rep.date}{ideal.rep.disp ? `, ${ideal.rep.disp}` : ""}, výsledek {Math.round(ideal.rep.rec * 100)} %, {ideal.rep.total} b. (vybrán podle shody s konsenzem a výsledku).
+                  Skutečný list{ideal.rep.ev === "rtt" ? " (RTT)" : ""} z {ideal.rep.date}{ideal.rep.disp ? `, ${ideal.rep.disp}` : ""}, výsledek {Math.round(ideal.rep.rec * 100)} %, {ideal.rep.total} b. (vybrán podle shody s konsenzem a výsledku).
                 </div>
                 {ideal.rep.units.map((u) => (
                   <div key={u.name} style={{ display: "flex", gap: 8, fontSize: 12, padding: "2px 0" }}>
@@ -9988,7 +10051,7 @@ function ManualView({ onBack }) {
 
       <ManualSection num="08" title="Herní deska">
         <ManualP>
-          <ManualPath>Herní deska</ManualPath> — vizuální bojiště na míru. Zaškrtni jednotky z knihovny do <b>Moje jednotky</b> nebo <b>Jednotky protihráče</b> — objeví se jako tokeny (jeden na každý model), přetáhni je na místo. Nad seznamem vybereš uloženou armádu (třeba z New Recruit) — seznam se zúží na její jednotky a „Dát celou armádu na desku“ je rozmístí najednou; „Nahrát z New Recruit (JSON)“ nahraje nový export rovnou na tuhle stranu i s base sizy ze sloupce Base. Tažením modelu hýbeš celou jednotkou (tlačítko v liště přepne na jeden model, Alt při tažení přepne na opak; Shift při tažení vezme vždy jen jeden model — třeba když ho chceš nacpat za zeď). Víc modelů označíš tažením myší po prázdné desce (Shift přidává, Shift+klik na model ho přidá/odebere) — pak se všechny označené hýbou spolu. Kolečkem myši nad modelem otočíš celou jednotku (nebo označené modely, nebo jeden model — stejná pravidla jako při tažení); kolečko dolů otáčí po směru hodin, Shift = jemné kroky po 5°. Třetí vzhled „Grimdark“ přidává ocelové a zlaté rámečky, obrázky hrdinů v hlavičce a cheat sheet ve stylu pergamenové tabulky (tisk zůstává černobílý). Taktický vzhled má vlastní sadu ikon (domů, kalkulačka, knihovna, historie, nastavení, koš atd.). Vzhled aplikace přepneš v Nastavení (ozubené kolečko → Vzhled): „Základní“ nebo „Taktický“ (sytě modrý HUD, hexagonové tokeny, texturované podložky, kompas a měřítko na desce). Záložka „Stavba“ (Stavba armády): nahoře „Týmovka: kdo proti komu“ - zadáš až 5 svých armád (frakce + dispozice) a až 5 soupeřových (frakce a volitelně dispozice; ta se do výpočtu dostane jako úprava podle tabulky dispozice proti dispozici z listhammeru, údaj „pp“ = procentní body), vybereš období (poslední 4 týdny ze všech hráčů listhammeru, nebo vítězné listy za 4 týdny / 2 / 3 měsíce / vlastní počet dní) a appka ukáže šance na výhru armáda vs armáda a u tvé dispozice i podle ní (když je dost her), nejlepší a nejhorší soupeře a doporučené přiřazení. Pod tím „Ideální list“ - vybereš frakci, dispozici a body a appka z turnajových listů 4-1 a lépe za poslední dva měsíce (se stejnými detachmenty) poskládá konsenzuální list, ukáže nejčastější detachmenty, enhancements a nejpodobnější skutečný list, a ve sloupci Máš porovná s tvou knihovnou. Dál přehled toho, co se hraje na turnajích (snímek z listhammer.info za posledních 30 dní (ke dni 26. 10. 2026) pro všechny frakce 40k, kde jsou čitelné listy) - detachmenty, typické jednotky a počty kusů, enhancements - a návrh listu z tvé knihovny na zvolený počet bodů, který můžeš uložit jako armádu. V Armáda je u vybrané armády „Porovnání s metou“: shoda tvého listu s vítěznými listy se stejným detachmentem (jednotky z listů s jiným detachmentem se nepočítají); detachment se čte z importu z New Recruit, jinak ho vybereš. Tlačítko „Nasazení“ (Rádce nasazení): navrhne pro každou rozmístěnou jednotku místo v tvé zóně - střelce na výhledy z krytu, jednotky na blízko skryté, ale v dosahu chargu, levné jednotky dopředu jako screen a na objektivy; styl armády vybere sám podle soupeře (když ho zadáš na desku nebo vybereš jeho armádu; jinak podle frakce), můžeš ho přepsat a zvolit, jestli hraješ první nebo druhý. Tlačítko „Rozmístit armádu ideálně“ dá vybranou armádu na desku a rovnou ji rozmístí. Podle Core Rules 11. edice (Wahapedia) počítá: Scout pohyb (musí skončit > 8″ od soupeře), Infiltrators (kamkoli > 8″ od soupeřovy zóny), pravidlo Hidden (pěchota v terénu je vidět jen do 15″) a charge s dosahem 2″ (engagement range). Dál se počítá se Scout pohybem: soupeřovy Scout jednotky mají větší dosah a tvoje Scout jednotky se nasadí do zóny a modrý kroužek ukazuje, kam je před prvním tahem posunout (odtud se počítá výhled a hrozby; Scout nesmí skončit blíž než 8″ od soupeře). Drahé jednotky se víc střeží před palbou, takže se nestaví dopředu na očích. Návrh je na desce zlaté přerušované kroužky s číslem; „Přijmout“ jednotku přesune, „Přijmout vše“ přesune všechny. Je to heuristika podle běžných turnajových rad. Tlačítko „Rádce“: klikni na svůj token a pod deskou se objeví rada pro jeho jednotku - na koho střílet nebo útočit (podle očekávaných bodů, s ohledem na dosah zbraní, viditelnost, pohyb a šanci na charge), kdo ti příští kolo hrozí a kde je nejbližší objektiv. Nejlepší cíl má na desce zlatý přerušovaný kroužek. Odhady jsou orientační. Tlačítko „Dosah pohybu“ kreslí kolem jednotek dva obrysy: tyrkysový = maximální pohyb (M), žlutý = maximální advance (M + 6″), oboje od okraje podstavy; když je něco vybráno nebo taženo, ukáže se jen to, jinak všechny jednotky. M se načítá z importu z New Recruit (u starších jednotek list nahraj znovu nebo M dopiš v knihovně). Tlačítko „Linie palby“ ukazuje, na koho vidí jednotka, kterou táhneš (nebo kterou vybereš klikem jako útočníka): zelená čára = vidí a vzdálenost v palcích; zakryté jednotky se nekreslí; zelený kroužek je kolem nepřátelských modelů, které vidí. Navíc se kolem modelu kreslí teoretický výhled: zelená plocha je, kam model vidí, oranžové paprsky končí na terénu, který ho kryje (za ním je v krytu); při tažení se hýbou s modelem. Podle pravidel 11. edice zakrývá celá plocha terénu (podložky, ruiny, zdi, lesy; krátery a objektivy ne). Model, jehož podstava se oblasti dotýká, skrz ni vidí. Desku můžeš otočit o 90° tlačítkem „Otočit“ (jen pohled, data zůstávají) a přibližovat tlačítky lupy nebo Ctrl + kolečkem (na touchpadu štípnutím) kolem kurzoru; přiblíženou desku posouváš posuvníky. Podložky jsou standardně zamčené (tlačítko „Terén zamčený“ v liště nad deskou) — táhneš jen modely, terén se nehne; odemknutím ho zase přesouváš a upravuješ. Velikost tokenu vychází z base size jednotky — přímo u jednotky v knihovně je malý rozklikávací seznam se standardními velikostmi (25 až 160mm kulaté, plus běžné oválné jako 90×52mm), není potřeba kvůli tomu otvírat celou editaci.
+          <ManualPath>Herní deska</ManualPath> — vizuální bojiště na míru. Zaškrtni jednotky z knihovny do <b>Moje jednotky</b> nebo <b>Jednotky protihráče</b> — objeví se jako tokeny (jeden na každý model), přetáhni je na místo. Nad seznamem vybereš uloženou armádu (třeba z New Recruit) — seznam se zúží na její jednotky a „Dát celou armádu na desku“ je rozmístí najednou; „Nahrát z New Recruit (JSON)“ nahraje nový export rovnou na tuhle stranu i s base sizy ze sloupce Base. Tažením modelu hýbeš celou jednotkou (tlačítko v liště přepne na jeden model, Alt při tažení přepne na opak; Shift při tažení vezme vždy jen jeden model — třeba když ho chceš nacpat za zeď). Víc modelů označíš tažením myší po prázdné desce (Shift přidává, Shift+klik na model ho přidá/odebere) — pak se všechny označené hýbou spolu. Kolečkem myši nad modelem otočíš celou jednotku (nebo označené modely, nebo jeden model — stejná pravidla jako při tažení); kolečko dolů otáčí po směru hodin, Shift = jemné kroky po 5°. Třetí vzhled „Grimdark“ přidává ocelové a zlaté rámečky, obrázky hrdinů v hlavičce a cheat sheet ve stylu pergamenové tabulky (tisk zůstává černobílý). Taktický vzhled má vlastní sadu ikon (domů, kalkulačka, knihovna, historie, nastavení, koš atd.). Vzhled aplikace přepneš v Nastavení (ozubené kolečko → Vzhled): „Základní“ nebo „Taktický“ (sytě modrý HUD, hexagonové tokeny, texturované podložky, kompas a měřítko na desce). Záložka „Stavba“ (Stavba armády): nahoře „Týmovka: kdo proti komu“ - zadáš až 5 svých armád (frakce + dispozice) a až 5 soupeřových (frakce a volitelně dispozice; ta se do výpočtu dostane jako úprava podle tabulky dispozice proti dispozici z listhammeru, údaj „pp“ = procentní body), vybereš období (poslední 4 týdny ze všech hráčů listhammeru, nebo vítězné listy za 4 týdny / 2 / 3 měsíce / vlastní počet dní) a appka ukáže šance na výhru armáda vs armáda a u tvé dispozice i podle ní (když je dost her), nejlepší a nejhorší soupeře a doporučené přiřazení. Pod tím „Ideální list“ - vybereš frakci, dispozici a body a appka z turnajových listů 4-1 a lépe za poslední dva měsíce (se stejnými detachmenty) poskládá konsenzuální list, ukáže nejčastější detachmenty, enhancements a nejpodobnější skutečný list, a ve sloupci Máš porovná s tvou knihovnou. Nahoře v „Frakce a data“ přepínáš zdroj listů: „Velké turnaje (16+)“, „Velké + RTT“ nebo „Jen RTT“ (menší turnaje; jde vybrat, až jsou RTT data stažená) - platí pro přehled, Ideální list i Porovnání s metou. Dál přehled toho, co se hraje na turnajích (snímek z listhammer.info za posledních 30 dní (ke dni 26. 10. 2026) pro všechny frakce 40k, kde jsou čitelné listy) - detachmenty, typické jednotky a počty kusů, enhancements - a návrh listu z tvé knihovny na zvolený počet bodů, který můžeš uložit jako armádu. V Armáda je u vybrané armády „Porovnání s metou“: shoda tvého listu s vítěznými listy se stejným detachmentem (jednotky z listů s jiným detachmentem se nepočítají); detachment se čte z importu z New Recruit, jinak ho vybereš. Tlačítko „Nasazení“ (Rádce nasazení): navrhne pro každou rozmístěnou jednotku místo v tvé zóně - střelce na výhledy z krytu, jednotky na blízko skryté, ale v dosahu chargu, levné jednotky dopředu jako screen a na objektivy; styl armády vybere sám podle soupeře (když ho zadáš na desku nebo vybereš jeho armádu; jinak podle frakce), můžeš ho přepsat a zvolit, jestli hraješ první nebo druhý. Tlačítko „Rozmístit armádu ideálně“ dá vybranou armádu na desku a rovnou ji rozmístí. Podle Core Rules 11. edice (Wahapedia) počítá: Scout pohyb (musí skončit > 8″ od soupeře), Infiltrators (kamkoli > 8″ od soupeřovy zóny), pravidlo Hidden (pěchota v terénu je vidět jen do 15″) a charge s dosahem 2″ (engagement range). Dál se počítá se Scout pohybem: soupeřovy Scout jednotky mají větší dosah a tvoje Scout jednotky se nasadí do zóny a modrý kroužek ukazuje, kam je před prvním tahem posunout (odtud se počítá výhled a hrozby; Scout nesmí skončit blíž než 8″ od soupeře). Drahé jednotky se víc střeží před palbou, takže se nestaví dopředu na očích. Návrh je na desce zlaté přerušované kroužky s číslem; „Přijmout“ jednotku přesune, „Přijmout vše“ přesune všechny. Je to heuristika podle běžných turnajových rad. Tlačítko „Rádce“: klikni na svůj token a pod deskou se objeví rada pro jeho jednotku - na koho střílet nebo útočit (podle očekávaných bodů, s ohledem na dosah zbraní, viditelnost, pohyb a šanci na charge), kdo ti příští kolo hrozí a kde je nejbližší objektiv. Nejlepší cíl má na desce zlatý přerušovaný kroužek. Odhady jsou orientační. Tlačítko „Dosah pohybu“ kreslí kolem jednotek dva obrysy: tyrkysový = maximální pohyb (M), žlutý = maximální advance (M + 6″), oboje od okraje podstavy; když je něco vybráno nebo taženo, ukáže se jen to, jinak všechny jednotky. M se načítá z importu z New Recruit (u starších jednotek list nahraj znovu nebo M dopiš v knihovně). Tlačítko „Linie palby“ ukazuje, na koho vidí jednotka, kterou táhneš (nebo kterou vybereš klikem jako útočníka): zelená čára = vidí a vzdálenost v palcích; zakryté jednotky se nekreslí; zelený kroužek je kolem nepřátelských modelů, které vidí. Navíc se kolem modelu kreslí teoretický výhled: zelená plocha je, kam model vidí, oranžové paprsky končí na terénu, který ho kryje (za ním je v krytu); při tažení se hýbou s modelem. Podle pravidel 11. edice zakrývá celá plocha terénu (podložky, ruiny, zdi, lesy; krátery a objektivy ne). Model, jehož podstava se oblasti dotýká, skrz ni vidí. Desku můžeš otočit o 90° tlačítkem „Otočit“ (jen pohled, data zůstávají) a přibližovat tlačítky lupy nebo Ctrl + kolečkem (na touchpadu štípnutím) kolem kurzoru; přiblíženou desku posouváš posuvníky. Podložky jsou standardně zamčené (tlačítko „Terén zamčený“ v liště nad deskou) — táhneš jen modely, terén se nehne; odemknutím ho zase přesouváš a upravuješ. Velikost tokenu vychází z base size jednotky — přímo u jednotky v knihovně je malý rozklikávací seznam se standardními velikostmi (25 až 160mm kulaté, plus běžné oválné jako 90×52mm), není potřeba kvůli tomu otvírat celou editaci.
         </ManualP>
         <ManualUl
           items={[

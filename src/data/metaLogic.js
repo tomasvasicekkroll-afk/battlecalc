@@ -1,12 +1,24 @@
-// Tournament meta logic: decodes the compact list data (metaRaw.js) and builds
-//  - META_LISTS_30: the last-30-days detachment groups the "Stavba armády" view shows,
+// Tournament meta logic: decodes the compact list data (metaRaw.js, metaRawRtt.js) and builds
+//  - metaLists(source): the last-30-days detachment groups the "Stavba armády" view shows,
 //  - idealList(): the "ideal list" for a faction + disposition (+ detachment) from ~2 months of lists.
 // Same grouping rules everywhere: a unit is only counted in lists that use the SAME detachment(s).
+// Sources: "gt" = 16+ player events (metaRaw.js), "rtt" = RTT lists (metaRawRtt.js, lists that
+// are also in the GT data are dropped), "all" = both together.
 import { META_RAW } from "./metaRaw";
+import { META_RAW_RTT } from "./metaRawRtt";
 
 const SEC = ["A", "C", "B", "T", "O", "L"];
 export const META_DISPOSITIONS = META_RAW.disps.filter(Boolean);
+export const META_SOURCES = [
+  { key: "gt", label: "Velké turnaje (16+)" },
+  { key: "all", label: "Velké + RTT" },
+  { key: "rtt", label: "Jen RTT" },
+];
+export const META_RTT_AVAILABLE = Object.values(META_RAW_RTT.factions || {}).some((F) => F.lists && F.lists.length);
+export const META_RTT_CAPTURED = META_RAW_RTT.capturedAt || null;
+export const normMetaSource = (src) => (src === "rtt" || src === "all") && META_RTT_AVAILABLE ? src : "gt";
 const dayToDate = (d) => new Date(Date.UTC(2026, 0, 1 + d)).toISOString().slice(0, 10);
+const dateToDay = (s) => Math.round((Date.parse(s) - Date.UTC(2026, 0, 1)) / 86400000);
 const median = (a) => {
   const s = [...a].sort((x, y) => x - y);
   const m = Math.floor(s.length / 2);
@@ -15,23 +27,53 @@ const median = (a) => {
 const round1 = (x) => Math.round(x * 10) / 10;
 const detKey = (d) => [...d].map((x) => x.toLowerCase()).sort().join("|");
 
-const decodedCache = new Map();
-function decodeFaction(name) {
-  if (decodedCache.has(name)) return decodedCache.get(name);
-  const F = META_RAW.factions[name];
+function decodeRaw(RAW, name, ev) {
+  const F = RAW.factions[name];
   if (!F) return [];
-  const lists = F.lists.map(([day, rec, disp, dets, units, enh]) => ({
+  return F.lists.map(([day, rec, disp, dets, units, enh]) => ({
+    ev,
     day,
     date: dayToDate(day),
     rec: rec / 100,
-    disp: META_RAW.disps[disp] || "",
+    disp: RAW.disps[disp] || "",
     dets: dets.map((i) => F.dets[i]),
     units: units.map(([n, p, s]) => [F.names[n], p, SEC[s]]),
     enh: enh.map((i) => F.enhs[i]),
   }));
-  decodedCache.set(name, lists);
-  return lists;
 }
+// Same list in both files (the site's RTT switch may also show the big events).
+const listSig = (L) => [L.day, detKey(L.dets), L.units.map(([n, p]) => n + ":" + p).sort().join(",")].join("#");
+
+const decodedCache = new Map();
+function decodeFaction(name, source = "gt") {
+  const src = normMetaSource(source);
+  const ck = src + "|" + name;
+  if (decodedCache.has(ck)) return decodedCache.get(ck);
+  const gt = decodeRaw(META_RAW, name, "gt");
+  let out = gt;
+  if (src !== "gt") {
+    const seen = new Set(gt.map(listSig));
+    const rtt = decodeRaw(META_RAW_RTT, name, "rtt").filter((L) => !seen.has(listSig(L)));
+    out = src === "rtt" ? rtt : [...gt, ...rtt];
+  }
+  decodedCache.set(ck, out);
+  return out;
+}
+
+const capDayOf = (src) => {
+  const a = [META_RAW.capturedAt];
+  if (src !== "gt" && META_RAW_RTT.capturedAt) a.push(META_RAW_RTT.capturedAt);
+  if (src === "rtt") a.shift();
+  return Math.max(...a.map(dateToDay));
+};
+const capturedOf = (src) => dayToDate(capDayOf(src));
+const periodDaysOf = (src) => (src === "rtt" ? META_RAW_RTT.periodDays || META_RAW.periodDays : src === "all" ? Math.max(META_RAW.periodDays, META_RAW_RTT.periodDays || 0) : META_RAW.periodDays);
+const factionNamesOf = (src) => {
+  const gt = Object.keys(META_RAW.factions);
+  const rtt = Object.keys(META_RAW_RTT.factions || {});
+  const names = src === "gt" ? gt : src === "rtt" ? rtt : [...new Set([...gt, ...rtt])];
+  return names.sort((a, b) => a.localeCompare(b, "en"));
+};
 
 function groupStats(lists, label, detachments) {
   const n = lists.length;
@@ -115,38 +157,50 @@ function metaGroups(lists) {
   return groups;
 }
 
-const capDay = Math.round((Date.parse(META_RAW.capturedAt) - Date.UTC(2026, 0, 1)) / 86400000);
-
-export const META_LISTS_30 = (() => {
+const metaCache = new Map();
+// Detachment groups of the last 30 days per faction for a source ("gt" | "all" | "rtt").
+export function metaLists(source = "gt") {
+  const src = normMetaSource(source);
+  if (metaCache.has(src)) return metaCache.get(src);
+  const capDay = capDayOf(src);
   const out = {};
-  Object.keys(META_RAW.factions)
-    .sort((a, b) => a.localeCompare(b, "en"))
-    .forEach((name) => {
-      const F = META_RAW.factions[name];
-      const lists = decodeFaction(name).filter((L) => L.day >= capDay - 30);
-      if (!lists.length) return;
-      const groups = metaGroups(lists);
-      if (!Object.keys(groups).length) return;
-      out[name] = {
-        source: F.source,
-        capturedAt: META_RAW.capturedAt,
-        period: `${dayToDate(capDay - 30)} – ${META_RAW.capturedAt}`,
-        siteStats: F.siteStats,
-        listsSeen: lists.length,
-        listsUsed: lists.length,
-        groups,
-      };
-    });
+  factionNamesOf(src).forEach((name) => {
+    const F = META_RAW.factions[name] || META_RAW_RTT.factions[name];
+    const lists = decodeFaction(name, src).filter((L) => L.day >= capDay - 30);
+    if (!lists.length) return;
+    const groups = metaGroups(lists);
+    if (!Object.keys(groups).length) return;
+    const R = src === "rtt" ? META_RAW_RTT.factions[name] : null;
+    out[name] = {
+      source: F.source,
+      source2: src === "all" && META_RAW.factions[name] && META_RAW_RTT.factions[name] ? META_RAW_RTT.factions[name].source : null,
+      capturedAt: capturedOf(src),
+      period: `${dayToDate(capDay - 30)} – ${capturedOf(src)}`,
+      siteStats: (R || F).siteStats,
+      listsSeen: lists.length,
+      listsUsed: lists.length,
+      listsRtt: lists.filter((L) => L.ev === "rtt").length,
+      groups,
+    };
+  });
+  metaCache.set(src, out);
   return out;
-})();
+}
+export const META_LISTS_30 = metaLists("gt");
 
-export const META_FACTIONS = Object.keys(META_RAW.factions).sort((a, b) => a.localeCompare(b, "en"));
-export const META_PERIOD = { from: dayToDate(capDay - META_RAW.periodDays), to: META_RAW.capturedAt, days: META_RAW.periodDays };
+export const META_FACTIONS = factionNamesOf("gt");
+export function metaPeriod(source = "gt") {
+  const src = normMetaSource(source);
+  const cap = capDayOf(src);
+  const days = periodDaysOf(src);
+  return { from: dayToDate(cap - days), to: capturedOf(src), days };
+}
+export const META_PERIOD = metaPeriod("gt");
 
 // Detachment combinations available for a faction (+ disposition), with list counts and the
 // average result of those lists. Falls back to all dispositions when the chosen one has < 3 lists.
-export function idealOptions(faction, disp) {
-  const all = decodeFaction(faction);
+export function idealOptions(faction, disp, source = "gt") {
+  const all = decodeFaction(faction, source);
   const byDisp = disp ? all.filter((L) => L.disp === disp) : all;
   const usedDisp = !disp || byDisp.length >= 3 ? disp || "" : "";
   const pool = usedDisp ? byDisp : all;
@@ -167,9 +221,9 @@ export function idealOptions(faction, disp) {
 // disposition, cut to the points budget, plus the real list that matches the consensus best.
 // `dets` = the detachments the user ticked (empty = the most common combination); `exact` = only
 // lists with exactly these detachments (otherwise lists that use at least these).
-export function idealList(faction, disp, dets, exact, budget) {
-  const opts = idealOptions(faction, disp);
-  const all = decodeFaction(faction);
+export function idealList(faction, disp, dets, exact, budget, source = "gt") {
+  const opts = idealOptions(faction, disp, source);
+  const all = decodeFaction(faction, source);
   const pool = opts.usedDisp ? all.filter((L) => L.disp === opts.usedDisp) : all;
   let lists;
   let combo;
@@ -261,7 +315,7 @@ export function idealList(faction, disp, dets, exact, budget) {
       e.pts += pts;
       m.set(name, e);
     });
-    rep = { date: best.L.date, rec: best.L.rec, disp: best.L.disp, total: best.L.units.reduce((a, u) => a + u[1], 0), units: [...m.values()].sort((a, b) => b.pts - a.pts), enh: best.L.enh };
+    rep = { ev: best.L.ev, date: best.L.date, rec: best.L.rec, disp: best.L.disp, total: best.L.units.reduce((a, u) => a + u[1], 0), units: [...m.values()].sort((a, b) => b.pts - a.pts), enh: best.L.enh };
   }
   return {
     opts,
@@ -275,6 +329,7 @@ export function idealList(faction, disp, dets, exact, budget) {
     enh: [...enhC.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5),
     allRows: rows,
     rep,
-    period: META_PERIOD,
+    nRtt: lists.filter((L) => L.ev === "rtt").length,
+    period: metaPeriod(source),
   };
 }
