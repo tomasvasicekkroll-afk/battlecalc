@@ -1,5 +1,25 @@
 # Refreshing the tournament-meta data ("Stavba armády" and "Ideální list")
 
+## Automatic: button "Aktualizovat data" (Ideální list) / GitHub Action
+
+`.github/workflows/refresh-meta.yml` does the whole refresh of `metaRaw.js` + `metaRawRtt.js` in
+headless Chromium (`run-scrape.cjs`, about an hour), checks the build and commits to `master`;
+Vercel then redeploys. It runs every Monday, by hand in the Actions tab, or from the button in the
+app, which calls `api/meta-refresh.js` (a Vercel function). One-time setup:
+
+1. GitHub → Settings → Developer settings → Fine-grained tokens: a token for this repository only,
+   permission **Actions: Read and write**.
+2. Vercel → project → Settings → Environment Variables: `GITHUB_DISPATCH_TOKEN` = that token
+   (optional: `META_REFRESH_EMAILS` = comma-separated emails allowed to press the button;
+   without it any logged-in user can). Redeploy.
+3. The workflow must be on `master` (GitHub only starts workflows from the default branch).
+
+Locally: `npm i --no-save playwright && npx playwright install chromium`, then in `tools/meta`
+`node run-scrape.cjs raw_export.json gt`, `node run-scrape.cjs raw_export_rtt.json rtt` and the
+two `build_raw.py` calls below.
+
+## By hand in the browser pane
+
 `src/data/metaRaw.js` holds the raw 4-1-or-better lists of 16+ player events from
 https://listhammer.info (11th edition) for the last ~62 days, one compact row per list. The app
 (`src/data/metaLogic.js`) derives everything from it at runtime:
@@ -24,6 +44,22 @@ How it is made (done in the Claude Code browser pane, the site has no export):
 5. In `tools/meta`: `python export_raw_to_json.py <that file>` then
    `python build_raw.py raw_export.json 62` (rewrites `src/data/metaRaw.js`). Do not commit
    `raw_export.json`. Run `npm run build`, commit `src/data/metaRaw.js`, push.
+
+## RTT lists (switch "Velké turnaje / Velké + RTT / Jen RTT" in "Stavba armády")
+
+`src/data/metaRawRtt.js` has the same format as `metaRaw.js` but holds the lists listhammer.info shows
+with its RTT switch on. Until it has data, the app keeps the RTT options disabled. Refresh:
+
+1. Same as above, but run `window.__DAYS = 62; window.__RTT = true;` before pasting `listhammer-scrape.js`.
+   The paste returns `rttSwitch`: check that `found` is true on a faction page (or `__LH.rttStatus()`).
+   If the switch is not found, find it in the page and set `window.__RTT_SELECTOR = "<css selector>"`.
+   `runFaction` turns the switch on (full pointer event sequence) before it collects the lists.
+2. Export as above, then in `tools/meta`: `python export_raw_to_json.py <file>`, rename the result to
+   `raw_export_rtt.json` and run `python build_raw.py raw_export_rtt.json 62 --rtt` (writes
+   `src/data/metaRawRtt.js`). Do not commit the json. Build, commit `src/data/metaRawRtt.js`, push.
+
+It does not matter whether the site's switch shows only RTTs or RTTs together with the big events:
+the app drops RTT lists that are also in `metaRaw.js` (same day, detachments, units and points).
 
 ## Matchup data ("Týmovka: kdo proti komu")
 
